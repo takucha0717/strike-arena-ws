@@ -8,7 +8,26 @@ const MAX_PLAYERS = 10;
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
 const rooms = new Map(); // code -> { code, map, started, hostId, players: Map<id, player> }
+const presence = new Map(); // username -> Set<player> currently connected (lobby or room)
 let nextId = 1;
+
+function setPresence(player, name) {
+  if (player.presenceName && presence.has(player.presenceName)) {
+    presence.get(player.presenceName).delete(player);
+    if (presence.get(player.presenceName).size === 0) presence.delete(player.presenceName);
+  }
+  player.presenceName = cleanName(name);
+  if (!presence.has(player.presenceName)) presence.set(player.presenceName, new Set());
+  presence.get(player.presenceName).add(player);
+}
+
+function clearPresence(player) {
+  if (player.presenceName && presence.has(player.presenceName)) {
+    presence.get(player.presenceName).delete(player);
+    if (presence.get(player.presenceName).size === 0) presence.delete(player.presenceName);
+  }
+  player.presenceName = null;
+}
 
 function makeCode() {
   for (let tries = 0; tries < 100; tries++) {
@@ -44,7 +63,10 @@ function broadcast(room, obj, exceptId) {
 }
 
 function broadcastPlayers(room) {
-  broadcast(room, { type: "players", players: playerList(room), map: room.map });
+  broadcast(room, {
+    type: "players", players: playerList(room), map: room.map,
+    matches: room.matches || 1, mode: room.mode || "solo",
+  });
 }
 
 function leaveRoom(player) {
@@ -71,7 +93,7 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ server, path: "/ws" });
 
 wss.on("connection", (ws) => {
-  const player = { id: nextId++, ws, name: "プレイヤー", character: null, room: null };
+  const player = { id: nextId++, ws, name: "プレイヤー", character: null, room: null, presenceName: null };
   ws.isAlive = true;
   ws.on("pong", () => { ws.isAlive = true; });
 
@@ -81,6 +103,38 @@ wss.on("connection", (ws) => {
     if (!msg || typeof msg.type !== "string") return;
 
     switch (msg.type) {
+      case "presence": {
+        player.name = cleanName(msg.name);
+        setPresence(player, player.name);
+        break;
+      }
+      case "friendStatus": {
+        const names = Array.isArray(msg.names) ? msg.names.slice(0, 50) : [];
+        const friends = names.map((raw) => {
+          const name = cleanName(raw);
+          const set = presence.get(name);
+          let roomCode = null;
+          if (set) {
+            for (const p of set) {
+              if (p !== player && p.room) { roomCode = p.room.code; break; }
+            }
+          }
+          const online = !!set && [...set].some((p) => p !== player);
+          return { name, online, roomCode };
+        });
+        send(ws, { type: "friendStatus", friends });
+        break;
+      }
+      case "settings": {
+        const room = player.room;
+        if (room && room.hostId === player.id) {
+          if (typeof msg.map === "string") room.map = msg.map;
+          if (Number.isFinite(msg.matches)) room.matches = Math.max(1, Math.min(10, Math.round(msg.matches)));
+          if (msg.mode === "solo" || msg.mode === "team") room.mode = msg.mode;
+          broadcastPlayers(room);
+        }
+        break;
+      }
       case "create": {
         leaveRoom(player);
         const code = makeCode();
@@ -88,11 +142,14 @@ wss.on("connection", (ws) => {
         const room = {
           code,
           map: typeof msg.map === "string" ? msg.map : null,
+          matches: Number.isFinite(msg.matches) ? Math.max(1, Math.min(10, Math.round(msg.matches))) : 1,
+          mode: msg.mode === "team" ? "team" : "solo",
           started: false,
           hostId: player.id,
           players: new Map(),
         };
         player.name = cleanName(msg.name);
+        setPresence(player, player.name);
         player.character = msg.character || null;
         player.room = room;
         room.players.set(player.id, player);
@@ -108,14 +165,22 @@ wss.on("connection", (ws) => {
         if (room.players.size >= MAX_PLAYERS) { send(ws, { type: "error", message: "部屋が満員です" }); return; }
         leaveRoom(player);
         player.name = cleanName(msg.name);
+        setPresence(player, player.name);
         player.character = msg.character || null;
         player.room = room;
         room.players.set(player.id, player);
-        send(ws, { type: "joined", code, id: player.id, map: room.map, players: playerList(room) });
+        send(ws, {
+          type: "joined", code, id: player.id, map: room.map,
+          matches: room.matches || 1, mode: room.mode || "solo",
+          players: playerList(room),
+        });
         broadcastPlayers(room);
         if (room.started) {
           // Late joiner drops straight into the running match.
-          send(ws, { type: "start", map: room.map, players: playerList(room), startsAt: Date.now() });
+          send(ws, {
+            type: "start", map: room.map, matches: room.matches || 1,
+            mode: room.mode || "solo", players: playerList(room), startsAt: Date.now(),
+          });
         }
         break;
       }
@@ -138,10 +203,15 @@ wss.on("connection", (ws) => {
       case "start": {
         const room = player.room;
         if (room && room.hostId === player.id) {
+          if (Number.isFinite(msg.matches)) room.matches = Math.max(1, Math.min(10, Math.round(msg.matches)));
+          if (msg.mode === "solo" || msg.mode === "team") room.mode = msg.mode;
+          if (typeof msg.map === "string") room.map = msg.map;
           room.started = true;
           broadcast(room, {
             type: "start",
             map: room.map,
+            matches: room.matches || 1,
+            mode: room.mode || "solo",
             players: playerList(room),
             startsAt: Date.now() + 3000,
           });
@@ -212,8 +282,8 @@ wss.on("connection", (ws) => {
     }
   });
 
-  ws.on("close", () => leaveRoom(player));
-  ws.on("error", () => leaveRoom(player));
+  ws.on("close", () => { leaveRoom(player); clearPresence(player); });
+  ws.on("error", () => { leaveRoom(player); clearPresence(player); });
 });
 
 // Drop dead connections so rooms do not fill with ghosts.
