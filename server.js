@@ -48,6 +48,7 @@ function playerList(room) {
     id: p.id,
     name: p.name,
     character: p.character,
+    skin: p.skin || null,
     host: p.id === room.hostId,
   }));
 }
@@ -66,6 +67,7 @@ function broadcastPlayers(room) {
   broadcast(room, {
     type: "players", players: playerList(room), map: room.map,
     matches: room.matches || 1, mode: room.mode || "solo",
+    prepSec: room.prepSec || 30, matchMin: room.matchMin || 5,
   });
 }
 
@@ -131,6 +133,8 @@ wss.on("connection", (ws) => {
           if (typeof msg.map === "string") room.map = msg.map;
           if (Number.isFinite(msg.matches)) room.matches = Math.max(1, Math.min(10, Math.round(msg.matches)));
           if (msg.mode === "solo" || msg.mode === "team") room.mode = msg.mode;
+          if (Number.isFinite(msg.prepSec)) room.prepSec = Math.max(5, Math.min(99, Math.round(msg.prepSec)));
+          if (Number.isFinite(msg.matchMin)) room.matchMin = Math.max(5, Math.min(99, Math.round(msg.matchMin)));
           broadcastPlayers(room);
         }
         break;
@@ -144,6 +148,8 @@ wss.on("connection", (ws) => {
           map: typeof msg.map === "string" ? msg.map : null,
           matches: Number.isFinite(msg.matches) ? Math.max(1, Math.min(10, Math.round(msg.matches))) : 1,
           mode: msg.mode === "team" ? "team" : "solo",
+          prepSec: Number.isFinite(msg.prepSec) ? Math.max(5, Math.min(99, Math.round(msg.prepSec))) : 30,
+          matchMin: Number.isFinite(msg.matchMin) ? Math.max(5, Math.min(99, Math.round(msg.matchMin))) : 5,
           started: false,
           hostId: player.id,
           players: new Map(),
@@ -151,6 +157,7 @@ wss.on("connection", (ws) => {
         player.name = cleanName(msg.name);
         setPresence(player, player.name);
         player.character = msg.character || null;
+        player.skin = msg.skin || null;
         player.room = room;
         room.players.set(player.id, player);
         rooms.set(code, room);
@@ -167,11 +174,13 @@ wss.on("connection", (ws) => {
         player.name = cleanName(msg.name);
         setPresence(player, player.name);
         player.character = msg.character || null;
+        player.skin = msg.skin || null;
         player.room = room;
         room.players.set(player.id, player);
         send(ws, {
           type: "joined", code, id: player.id, map: room.map,
           matches: room.matches || 1, mode: room.mode || "solo",
+          prepSec: room.prepSec || 30, matchMin: room.matchMin || 5,
           players: playerList(room),
         });
         broadcastPlayers(room);
@@ -179,7 +188,8 @@ wss.on("connection", (ws) => {
           // Late joiner drops straight into the running match.
           send(ws, {
             type: "start", map: room.map, matches: room.matches || 1,
-            mode: room.mode || "solo", players: playerList(room), startsAt: Date.now(),
+            mode: room.mode || "solo", prepSec: room.prepSec || 30, matchMin: room.matchMin || 5,
+            players: playerList(room), startsAt: Date.now(),
           });
         }
         break;
@@ -196,6 +206,7 @@ wss.on("connection", (ws) => {
         const room = player.room;
         if (room) {
           player.character = msg.character || player.character;
+          if (msg.skin !== undefined) player.skin = msg.skin;
           broadcastPlayers(room);
         }
         break;
@@ -206,12 +217,15 @@ wss.on("connection", (ws) => {
           if (Number.isFinite(msg.matches)) room.matches = Math.max(1, Math.min(10, Math.round(msg.matches)));
           if (msg.mode === "solo" || msg.mode === "team") room.mode = msg.mode;
           if (typeof msg.map === "string") room.map = msg.map;
+          if (Number.isFinite(msg.prepSec)) room.prepSec = Math.max(5, Math.min(99, Math.round(msg.prepSec)));
+          if (Number.isFinite(msg.matchMin)) room.matchMin = Math.max(5, Math.min(99, Math.round(msg.matchMin)));
           room.started = true;
           broadcast(room, {
             type: "start",
             map: room.map,
             matches: room.matches || 1,
             mode: room.mode || "solo",
+            prepSec: room.prepSec || 30, matchMin: room.matchMin || 5,
             players: playerList(room),
             startsAt: Date.now() + 3000,
           });
@@ -224,7 +238,7 @@ wss.on("connection", (ws) => {
         broadcast(room, {
           type: "state", id: player.id,
           pos: msg.pos, yaw: msg.yaw, pitch: msg.pitch,
-          weapon: msg.weapon, view: msg.view, hp: msg.hp, shield: msg.shield, pose: msg.pose, moving: !!msg.moving,
+          weapon: msg.weapon, view: msg.view, hp: msg.hp, shield: msg.shield, pose: msg.pose, skin: msg.skin, weaponSkin: msg.weaponSkin, team: msg.team, moving: !!msg.moving,
         }, player.id);
         break;
       }
@@ -271,6 +285,39 @@ wss.on("connection", (ws) => {
         const room = player.room;
         if (!room) return;
         broadcast(room, { type: "died", id: player.id, killerId: msg.killerId || null });
+        break;
+      }
+      case "chat": {
+        const room = player.room;
+        const text = String(msg.text || "").slice(0, 200);
+        if (!text) return;
+        if (room) broadcast(room, { type: "chat", id: player.id, name: player.name, text });
+        else send(ws, { type: "chat", id: player.id, name: player.name, text });
+        break;
+      }
+      case "vote": {
+        const room = player.room;
+        if (!room) return;
+        broadcast(room, { type: "vote", id: player.id, map: msg.map });
+        break;
+      }
+      case "pingMark": {
+        const room = player.room;
+        if (!room) return;
+        broadcast(room, { type: "pingMark", id: player.id, pos: msg.pos }, player.id);
+        break;
+      }
+      case "signal": {
+        const room = player.room;
+        if (!room) return;
+        const target = room.players.get(msg.targetId);
+        if (target && target.id !== player.id) {
+          send(target.ws, { type: "signal", fromId: player.id, data: msg.data });
+        }
+        break;
+      }
+      case "pingMsg": {
+        send(ws, { type: "pongMsg", t: msg.t });
         break;
       }
       case "leave": {
