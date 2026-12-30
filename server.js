@@ -154,7 +154,7 @@ wss.on("connection", (ws) => {
         broadcast(room, {
           type: "state", id: player.id,
           pos: msg.pos, yaw: msg.yaw, pitch: msg.pitch,
-          weapon: msg.weapon, view: msg.view, hp: msg.hp, shield: msg.shield, moving: !!msg.moving,
+          weapon: msg.weapon, view: msg.view, hp: msg.hp, shield: msg.shield, pose: msg.pose, moving: !!msg.moving,
         }, player.id);
         break;
       }
