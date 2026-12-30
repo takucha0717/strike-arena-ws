@@ -154,8 +154,20 @@ wss.on("connection", (ws) => {
         broadcast(room, {
           type: "state", id: player.id,
           pos: msg.pos, yaw: msg.yaw, pitch: msg.pitch,
-          weapon: msg.weapon, view: msg.view, hp: msg.hp, moving: !!msg.moving,
+          weapon: msg.weapon, view: msg.view, hp: msg.hp, shield: msg.shield, moving: !!msg.moving,
         }, player.id);
+        break;
+      }
+      case "emote": {
+        const room = player.room;
+        if (!room) return;
+        broadcast(room, { type: "emote", id: player.id, emote: msg.emote }, player.id);
+        break;
+      }
+      case "ready": {
+        const room = player.room;
+        if (!room) return;
+        broadcast(room, { type: "ready", id: player.id, ready: !!msg.ready });
         break;
       }
       case "shoot": {
