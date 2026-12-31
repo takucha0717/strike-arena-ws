@@ -426,7 +426,7 @@ const server = http.createServer((req, res) => {
       if (hits.length >= 20) { res.writeHead(429, { ...cors, "Content-Type": "application/json" }); res.end('{"ok":false,"error":"rate"}'); return; }
       hits.push(now); reportRate.set(ip, hits);
       const type = ["player", "bug", "request"].includes(msg.type) ? msg.type : null;
-      const detail = String(msg.detail || "").slice(0, 1000).trim();
+      const detail = String(msg.detail || "").trim();
       if (!type || !detail) { res.writeHead(400, { ...cors, "Content-Type": "application/json" }); res.end('{"ok":false}'); return; }
       const report = {
         id: nextReportId++, at: new Date().toISOString(), type,
