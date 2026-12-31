@@ -80,7 +80,7 @@ function globalStats() {
     list.push({
       code: room.code, map: room.map, mode: room.mode || "solo",
       players: room.players.size, spectators: room.spectators ? room.spectators.size : 0,
-      started: !!room.started,
+      started: !!room.started, lateJoin: room.lateJoin !== false,
       names: [...room.players.values()].map((p) => p.name),
     });
   }
@@ -509,6 +509,7 @@ wss.on("connection", (ws, req) => {
           if (msg.mode === "solo" || msg.mode === "team") room.mode = msg.mode;
           if (Number.isFinite(msg.prepSec)) room.prepSec = Math.max(5, Math.min(99, Math.round(msg.prepSec)));
           if (Number.isFinite(msg.matchMin)) room.matchMin = Math.max(5, Math.min(99, Math.round(msg.matchMin)));
+          if (typeof msg.lateJoin === "boolean") room.lateJoin = msg.lateJoin;
           broadcastPlayers(room);
         }
         break;
@@ -528,6 +529,7 @@ wss.on("connection", (ws, req) => {
           prepSec: Number.isFinite(msg.prepSec) ? Math.max(5, Math.min(99, Math.round(msg.prepSec))) : 30,
           matchMin: Number.isFinite(msg.matchMin) ? Math.max(5, Math.min(99, Math.round(msg.matchMin))) : 5,
           started: false,
+          lateJoin: msg.lateJoin !== false,
           private: !!msg.private,
           password: typeof msg.password === "string" ? msg.password.slice(0, 20) : "",
           hostId: player.id,
@@ -554,6 +556,7 @@ wss.on("connection", (ws, req) => {
         if (!room) { send(ws, { type: "error", message: "そのコードの部屋が見つかりません" }); return; }
         if (room.players.size >= MAX_PLAYERS) { send(ws, { type: "error", message: "部屋が満員です" }); return; }
         if (room.password && String(msg.password || "") !== room.password) { send(ws, { type: "error", message: "パスワードが違います" }); return; }
+        if (room.started && room.lateJoin === false) { send(ws, { type: "error", message: "この部屋は途中参戦できません（観戦はできます）", code: "late_join_off" }); return; }
         leaveRoom(player);
         player.name = cleanName(msg.name);
         setPresence(player, player.name);
