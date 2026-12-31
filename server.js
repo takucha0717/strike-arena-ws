@@ -74,6 +74,7 @@ function globalStats() {
   const list = [];
   for (const room of rooms.values()) {
     if (room.started) inMatch += room.players.size;
+    if (room.private) continue;
     list.push({
       code: room.code, map: room.map, mode: room.mode || "solo",
       players: room.players.size, spectators: room.spectators ? room.spectators.size : 0,
@@ -120,6 +121,7 @@ function leaveRoom(player) {
   broadcastPlayers(room);
 }
 
+const leaderboard = new Map(); // name -> {name,kills,wins,matches,xp,level,at}
 const reports = []; // {id, at, type, target, reason, detail, reporter, version}
 let nextReportId = 1;
 const reportRate = new Map(); // ip -> [timestamps]
@@ -229,6 +231,8 @@ wss.on("connection", (ws) => {
           prepSec: Number.isFinite(msg.prepSec) ? Math.max(5, Math.min(99, Math.round(msg.prepSec))) : 30,
           matchMin: Number.isFinite(msg.matchMin) ? Math.max(5, Math.min(99, Math.round(msg.matchMin))) : 5,
           started: false,
+          private: !!msg.private,
+          password: typeof msg.password === "string" ? msg.password.slice(0, 20) : "",
           hostId: player.id,
           players: new Map(),
           spectators: new Map(),
@@ -249,6 +253,7 @@ wss.on("connection", (ws) => {
         const room = rooms.get(code);
         if (!room) { send(ws, { type: "error", message: "そのコードの部屋が見つかりません" }); return; }
         if (room.players.size >= MAX_PLAYERS) { send(ws, { type: "error", message: "部屋が満員です" }); return; }
+        if (room.password && String(msg.password || "") !== room.password) { send(ws, { type: "error", message: "パスワードが違います" }); return; }
         leaveRoom(player);
         player.name = cleanName(msg.name);
         setPresence(player, player.name);
@@ -393,6 +398,57 @@ wss.on("connection", (ws) => {
         if (target && target.id !== player.id) {
           send(target.ws, { type: "signal", fromId: player.id, data: msg.data });
         }
+        break;
+      }
+      case "quickMatch": {
+        // Join a public waiting room with space, or create one.
+        let room = null;
+        for (const r of rooms.values()) {
+          if (!r.private && !r.password && !r.started && r.players.size < MAX_PLAYERS) { room = r; break; }
+        }
+        leaveRoom(player); leaveSpectate(player);
+        player.name = cleanName(msg.name);
+        setPresence(player, player.name);
+        player.character = msg.character || null;
+        player.skin = msg.skin || null;
+        if (!room) {
+          const code = makeCode();
+          if (!code) { send(ws, { type: "error", message: "部屋を作れませんでした" }); return; }
+          room = {
+            code, map: typeof msg.map === "string" ? msg.map : null,
+            matches: 1, mode: msg.mode === "team" ? "team" : "solo",
+            prepSec: 30, matchMin: 5, started: false, private: false, password: "",
+            hostId: player.id, players: new Map(), spectators: new Map(), quick: true,
+          };
+          rooms.set(code, room);
+        }
+        player.room = room;
+        room.players.set(player.id, player);
+        send(ws, {
+          type: "joined", code: room.code, id: player.id, map: room.map,
+          matches: room.matches || 1, mode: room.mode || "solo",
+          prepSec: room.prepSec || 30, matchMin: room.matchMin || 5,
+          players: playerList(room), quick: true, host: room.hostId === player.id,
+        });
+        broadcastPlayers(room);
+        break;
+      }
+      case "submitScore": {
+        const name = cleanName(msg.name);
+        const cur = leaderboard.get(name) || { name, kills: 0, wins: 0, matches: 0, xp: 0 };
+        cur.kills += Math.max(0, Math.min(200, Math.round(msg.kills || 0)));
+        cur.wins += msg.win ? 1 : 0;
+        cur.matches += 1;
+        cur.xp += Math.max(0, Math.min(10000, Math.round(msg.xp || 0)));
+        cur.level = Math.floor(Math.sqrt(cur.xp / 100)) + 1;
+        cur.at = new Date().toISOString();
+        leaderboard.set(name, cur);
+        send(ws, { type: "scoreSaved", entry: cur });
+        break;
+      }
+      case "leaderboard": {
+        const top = [...leaderboard.values()].sort((a, b) => b.xp - a.xp || b.kills - a.kills).slice(0, 50);
+        send(ws, { type: "leaderboard", entries: top });
         break;
       }
       case "globalStats": {
