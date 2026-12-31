@@ -754,6 +754,7 @@ wss.on("connection", (ws, req) => {
         broadcast(room, { type: "skill", id: player.id, skill: msg.skill, pos: msg.pos }, player.id);
         break;
       }
+      case "bombState":
       case "carState":
       case "bombPlant":
       case "bombDefuse":
