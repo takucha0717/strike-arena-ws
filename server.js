@@ -138,6 +138,11 @@ const reports = []; // {id, at, type, target, reason, detail, reporter, version}
 let nextReportId = 1;
 const reportRate = new Map(); // ip -> [timestamps]
 
+function playersOnline() {
+  let n = 0;
+  for (const set of presence.values()) n += set.size;
+  return n;
+}
 const server = http.createServer((req, res) => {
   const cors = {
     "Access-Control-Allow-Origin": "*",
@@ -173,6 +178,11 @@ const server = http.createServer((req, res) => {
       res.writeHead(200, { ...cors, "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, id: report.id }));
     });
+    return;
+  }
+  if (req.url === "/status" && req.method === "GET") {
+    res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ ok: true, maintenance: false, online: playersOnline(), at: new Date().toISOString() }));
     return;
   }
   if (req.url === "/reports" && req.method === "GET") {
