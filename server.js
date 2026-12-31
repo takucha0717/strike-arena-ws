@@ -543,7 +543,7 @@ wss.on("connection", (ws, req) => {
         if (room && room.hostId === player.id) {
           if (typeof msg.map === "string") room.map = msg.map;
           if (Number.isFinite(msg.matches)) room.matches = Math.max(1, Math.min(10, Math.round(msg.matches)));
-          if (msg.mode === "solo" || msg.mode === "team") room.mode = msg.mode;
+          if (msg.mode === "solo" || msg.mode === "team" || msg.mode === "bomb") room.mode = msg.mode;
           if (Number.isFinite(msg.prepSec)) room.prepSec = Math.max(5, Math.min(99, Math.round(msg.prepSec)));
           if (Number.isFinite(msg.matchMin)) room.matchMin = Math.max(5, Math.min(99, Math.round(msg.matchMin)));
           if (typeof msg.lateJoin === "boolean") room.lateJoin = msg.lateJoin;
@@ -564,7 +564,7 @@ wss.on("connection", (ws, req) => {
           code,
           map: typeof msg.map === "string" ? msg.map : null,
           matches: Number.isFinite(msg.matches) ? Math.max(1, Math.min(10, Math.round(msg.matches))) : 1,
-          mode: msg.mode === "team" ? "team" : "solo",
+          mode: (msg.mode === "team" || msg.mode === "bomb") ? msg.mode : "solo",
           prepSec: Number.isFinite(msg.prepSec) ? Math.max(5, Math.min(99, Math.round(msg.prepSec))) : 30,
           matchMin: Number.isFinite(msg.matchMin) ? Math.max(5, Math.min(99, Math.round(msg.matchMin))) : 5,
           started: false,
@@ -643,7 +643,7 @@ wss.on("connection", (ws, req) => {
         const room = player.room;
         if (room && room.hostId === player.id) {
           if (Number.isFinite(msg.matches)) room.matches = Math.max(1, Math.min(10, Math.round(msg.matches)));
-          if (msg.mode === "solo" || msg.mode === "team") room.mode = msg.mode;
+          if (msg.mode === "solo" || msg.mode === "team" || msg.mode === "bomb") room.mode = msg.mode;
           if (typeof msg.map === "string") room.map = msg.map;
           if (Number.isFinite(msg.prepSec)) room.prepSec = Math.max(5, Math.min(99, Math.round(msg.prepSec)));
           if (Number.isFinite(msg.matchMin)) room.matchMin = Math.max(5, Math.min(99, Math.round(msg.matchMin)));
@@ -730,6 +730,10 @@ wss.on("connection", (ws, req) => {
         broadcast(room, { type: "skill", id: player.id, skill: msg.skill, pos: msg.pos }, player.id);
         break;
       }
+      case "bombPlant":
+      case "bombDefuse":
+      case "bombChan":
+      case "bombRound":
       case "homeEmote":
       case "potionPickup":
       case "weaponDrop":
@@ -822,7 +826,7 @@ wss.on("connection", (ws, req) => {
           if (!code) { send(ws, { type: "error", message: "部屋を作れませんでした" }); return; }
           room = {
             code, map: typeof msg.map === "string" ? msg.map : null,
-            matches: 1, mode: msg.mode === "team" ? "team" : "solo",
+            matches: 1, mode: (msg.mode === "team" || msg.mode === "bomb") ? msg.mode : "solo",
             prepSec: 30, matchMin: 5, started: false, private: false, password: "",
             hostId: player.id, players: new Map(), spectators: new Map(), quick: true,
           };
