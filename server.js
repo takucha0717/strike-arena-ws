@@ -501,6 +501,40 @@ wss.on("connection", (ws, req) => {
         send(ws, { type: "friendStatus", friends });
         break;
       }
+      case "friendNotify": {
+        const target = cleanName(msg.to);
+        const set = presence.get(target);
+        if (set) {
+          for (const p of set) {
+            if (p !== player) send(p.ws, { type: "friendAdded", from: player.name || cleanName(msg.from) });
+          }
+        }
+        break;
+      }
+      case "friendRequest":
+      case "friendAccept":
+      case "friendDecline": {
+        const target = cleanName(msg.to);
+        const set = presence.get(target);
+        if (set) {
+          for (const p of set) {
+            if (p !== player) send(p.ws, { type: msg.type, from: player.name || cleanName(msg.from) });
+          }
+        }
+        break;
+      }
+      case "globalChat": {
+        const text = String(msg.text || "").slice(0, 200).trim();
+        if (!text) return;
+        const now = Date.now();
+        if (now - (player.ac.lastGlobalChat || 0) < 1000) return;
+        player.ac.lastGlobalChat = now;
+        const out = JSON.stringify({ type: "globalChat", from: player.name || cleanName(msg.from), text, at: now });
+        for (const set of presence.values()) {
+          for (const p of set) { try { p.ws.send(out); } catch {} }
+        }
+        break;
+      }
       case "settings": {
         const room = player.room;
         if (room && room.hostId === player.id) {
