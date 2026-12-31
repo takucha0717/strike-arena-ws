@@ -287,7 +287,7 @@ const server = http.createServer((req, res) => {
     "Access-Control-Allow-Headers": "Content-Type",
   };
   if (req.method === "OPTIONS") { res.writeHead(204, cors); res.end(); return; }
-  if (["/register", "/login", "/logout", "/me", "/account/delete"].includes(req.url) && req.method === "POST") {
+  if (["/register", "/login", "/logout", "/me", "/account/delete", "/account/data", "/account/data/get"].includes(req.url) && req.method === "POST") {
     let body = "";
     req.on("data", (c) => { body += c; if (body.length > 20000) req.destroy(); });
     req.on("end", () => {
@@ -298,7 +298,26 @@ const server = http.createServer((req, res) => {
       if (req.url === "/me") {
         const name = authName(msg.token);
         if (!name) return reply(401, { ok: false, error: "not_logged_in" });
-        return reply(200, { ok: true, name, entry: leaderboard.get(name) || null });
+        const acc0 = accounts.get(name);
+        return reply(200, { ok: true, name, entry: leaderboard.get(name) || null, data: (acc0 && acc0.data) || null });
+      }
+      if (req.url === "/account/data") {
+        const myName = authName(msg.token);
+        if (!myName) return reply(401, { ok: false, error: "not_logged_in" });
+        const acc = accounts.get(myName);
+        if (!acc) return reply(404, { ok: false, error: "not_found" });
+        const data = msg.data;
+        if (!data || typeof data !== "object" || JSON.stringify(data).length > 200000) return reply(400, { ok: false, error: "data" });
+        acc.data = data;
+        acc.dataUpdatedAt = new Date().toISOString();
+        schedulePersistSave();
+        return reply(200, { ok: true, updatedAt: acc.dataUpdatedAt });
+      }
+      if (req.url === "/account/data/get") {
+        const myName = authName(msg.token);
+        if (!myName) return reply(401, { ok: false, error: "not_logged_in" });
+        const acc = accounts.get(myName);
+        return reply(200, { ok: true, data: (acc && acc.data) || null, updatedAt: (acc && acc.dataUpdatedAt) || null });
       }
       if (req.url === "/logout") {
         if (msg.token) { sessions.delete(tokenHash(msg.token)); schedulePersistSave(); }
@@ -323,7 +342,7 @@ const server = http.createServer((req, res) => {
         const hash = hashPassword(password, acc.salt);
         if (!crypto.timingSafeEqual(Buffer.from(hash), Buffer.from(acc.hash))) return reply(401, { ok: false, error: "wrong_password" });
         const token = issueToken(name);
-        return reply(200, { ok: true, name, token, entry: leaderboard.get(name) || null });
+        return reply(200, { ok: true, name, token, entry: leaderboard.get(name) || null, data: acc.data || null });
       }
       if (req.url === "/account/delete") {
         const myName = authName(msg.token);
