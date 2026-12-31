@@ -281,6 +281,21 @@ function playersOnline() {
   return n;
 }
 const server = http.createServer((req, res) => {
+  if (req.method === "POST" && req.url === "/admin/reload") {
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
+    req.on("end", () => {
+      let msg = {};
+      try { msg = JSON.parse(body || "{}"); } catch (e) {}
+      const secret = process.env.PERSIST_SECRET || "";
+      if (!secret || msg.secret !== secret) { res.writeHead(401, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: false })); }
+      let count = 0;
+      wss.clients.forEach((client) => { if (client.readyState === 1) { client.send(JSON.stringify({ type: "forceReload" })); count++; } });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, sent: count }));
+    });
+    return;
+  }
   const cors = {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
