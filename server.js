@@ -5,6 +5,7 @@ const crypto = require("crypto");
 const { WebSocketServer } = require("ws");
 
 const PORT = process.env.PORT || 10000;
+const SERVER_VERSION = "v19-" + Date.now();
 const MAX_PLAYERS = 10;
 const MAX_SPECTATORS = 50;
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -406,7 +407,7 @@ const server = http.createServer((req, res) => {
   }
   if (req.url === "/status" && req.method === "GET") {
     res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8" });
-    res.end(JSON.stringify({ ok: true, maintenance: false, online: playersOnline(), at: new Date().toISOString() }));
+    res.end(JSON.stringify({ ok: true, maintenance: false, version: SERVER_VERSION, online: playersOnline(), at: new Date().toISOString() }));
     return;
   }
   if (req.url === "/reports" && req.method === "GET") {
