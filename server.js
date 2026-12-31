@@ -120,7 +120,52 @@ function leaveRoom(player) {
   broadcastPlayers(room);
 }
 
+const reports = []; // {id, at, type, target, reason, detail, reporter, version}
+let nextReportId = 1;
+const reportRate = new Map(); // ip -> [timestamps]
+
 const server = http.createServer((req, res) => {
+  const cors = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+  };
+  if (req.method === "OPTIONS") { res.writeHead(204, cors); res.end(); return; }
+  if (req.url === "/report" && req.method === "POST") {
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 20000) req.destroy(); });
+    req.on("end", () => {
+      let msg;
+      try { msg = JSON.parse(body); } catch { res.writeHead(400, cors); res.end('{"ok":false}'); return; }
+      const ip = req.socket.remoteAddress || "?";
+      const now = Date.now();
+      const hits = (reportRate.get(ip) || []).filter((t) => now - t < 3600000);
+      if (hits.length >= 20) { res.writeHead(429, { ...cors, "Content-Type": "application/json" }); res.end('{"ok":false,"error":"rate"}'); return; }
+      hits.push(now); reportRate.set(ip, hits);
+      const type = ["player", "bug", "request"].includes(msg.type) ? msg.type : null;
+      const detail = String(msg.detail || "").slice(0, 1000).trim();
+      if (!type || !detail) { res.writeHead(400, { ...cors, "Content-Type": "application/json" }); res.end('{"ok":false}'); return; }
+      const report = {
+        id: nextReportId++, at: new Date().toISOString(), type,
+        target: String(msg.target || "").slice(0, 40),
+        reason: String(msg.reason || "").slice(0, 60),
+        detail,
+        reporter: cleanName(msg.reporter),
+        version: String(msg.version || "").slice(0, 40),
+      };
+      reports.push(report);
+      if (reports.length > 500) reports.shift();
+      console.log("REPORT", JSON.stringify(report));
+      res.writeHead(200, { ...cors, "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, id: report.id }));
+    });
+    return;
+  }
+  if (req.url === "/reports" && req.method === "GET") {
+    res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ ok: true, count: reports.length, reports: reports.slice(-200) }));
+    return;
+  }
   res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
   res.end("STRIKE ARENA online server OK\n");
 });
