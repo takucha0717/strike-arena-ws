@@ -71,16 +71,16 @@ function broadcast(room, obj, exceptId) {
   }
 }
 
-function globalStats() {
+function globalStats(includePrivate) {
   let inMatch = 0;
   const list = [];
   for (const room of rooms.values()) {
     if (room.started) inMatch += room.players.size;
-    if (room.private) continue;
+    if (room.private && !includePrivate) continue;
     list.push({
       code: room.code, map: room.map, mode: room.mode || "solo",
       players: room.players.size, spectators: room.spectators ? room.spectators.size : 0,
-      started: !!room.started, lateJoin: room.lateJoin !== false,
+      started: !!room.started, lateJoin: room.lateJoin !== false, private: !!room.private,
       names: [...room.players.values()].map((p) => p.name),
     });
   }
@@ -958,7 +958,8 @@ wss.on("connection", (ws, req) => {
         break;
       }
       case "globalStats": {
-        send(ws, globalStats());
+        const gsName = msg.token ? authName(msg.token) : null;
+        send(ws, globalStats(gsName === "Official_Taku"));
         break;
       }
       case "spectate": {
