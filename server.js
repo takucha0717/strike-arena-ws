@@ -899,8 +899,16 @@ wss.on("connection", (ws, req) => {
         if (checkBanned(cleanName(msg.name))) return;
         // Join a public waiting room with space, or create one.
         let room = null;
+        const wantRanked = !!msg.ranked;
+        const myRank = Number.isFinite(msg.rank) ? msg.rank : 0;
+        let bestDiff = 99;
         for (const r of rooms.values()) {
-          if (!r.private && !r.password && !r.started && r.players.size < MAX_PLAYERS) { room = r; break; }
+          if (r.private || r.password || r.started || r.players.size >= MAX_PLAYERS) continue;
+          if (!!r.ranked !== wantRanked) continue;
+          if (wantRanked) {
+            const diff = Math.abs((r.rank || 0) - myRank);
+            if (diff < bestDiff) { bestDiff = diff; room = r; }
+          } else { room = r; break; }
         }
         leaveRoom(player); leaveSpectate(player);
         player.name = cleanName(msg.name);
@@ -915,7 +923,7 @@ wss.on("connection", (ws, req) => {
             code, map: typeof msg.map === "string" ? msg.map : null,
             matches: 1, mode: (msg.mode === "team" || msg.mode === "bomb" || msg.mode === "car") ? msg.mode : "solo",
             prepSec: 30, matchMin: 5, started: false, private: false, password: "",
-            hostId: player.id, players: new Map(), spectators: new Map(), quick: true,
+            hostId: player.id, players: new Map(), spectators: new Map(), quick: true, ranked: wantRanked, rank: myRank,
           };
           rooms.set(code, room);
         }
