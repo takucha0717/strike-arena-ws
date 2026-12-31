@@ -333,6 +333,32 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (req.method === "POST" && req.url === "/admin/rename-user") {
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
+    req.on("end", () => {
+      let msg = {};
+      try { msg = JSON.parse(body || "{}"); } catch (e) {}
+      const secret = process.env.PERSIST_SECRET || "";
+      if (!secret || msg.secret !== secret) { res.writeHead(401, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: false })); }
+      const oldName = String(msg.oldName || "");
+      const newName = String(msg.newName || "");
+      const acc = accounts.get(oldName);
+      if (!acc) { res.writeHead(404, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: false, error: "not_found" })); }
+      for (const existing of accounts.keys()) { if (existing !== oldName && existing.toLowerCase() === newName.toLowerCase()) { res.writeHead(409, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: false, error: "exists" })); } }
+      accounts.delete(oldName);
+      acc.name = newName;
+      acc.renamedAt = new Date().toISOString();
+      accounts.set(newName, acc);
+      for (const v of sessions.values()) if (v.name === oldName) v.name = newName;
+      const lb = leaderboard.get(oldName);
+      if (lb) { leaderboard.delete(oldName); lb.name = newName; leaderboard.set(newName, lb); }
+      schedulePersistSave();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, name: newName }));
+    });
+    return;
+  }
   if (req.method === "POST" && req.url === "/admin/reload") {
     let body = "";
     req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
