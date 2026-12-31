@@ -345,7 +345,8 @@ const server = http.createServer((req, res) => {
       if (req.url === "/register") {
         if (!name || name.length < 2 || name.length > 16) return reply(400, { ok: false, error: "name" });
         if (password.length < 6 || password.length > 72) return reply(400, { ok: false, error: "password" });
-        if (accounts.has(name)) return reply(409, { ok: false, error: "exists" });
+        const lowerName = name.toLowerCase();
+        for (const existing of accounts.keys()) { if (existing.toLowerCase() === lowerName) return reply(409, { ok: false, error: "exists" }); }
         const salt = crypto.randomBytes(16).toString("hex");
         accounts.set(name, { name, salt, hash: hashPassword(password, salt), createdAt: new Date().toISOString() });
         const token = issueToken(name);
