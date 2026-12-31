@@ -208,7 +208,7 @@ async function persistLoad() {
     if (Array.isArray(data.bans)) {
       for (const [k, b] of data.bans) {
         if (typeof k === "string" && b && Number.isFinite(b.until) && b.until > now) {
-          bans.set(k, { until: b.until, reason: String(b.reason || "") });
+          /* bans removed */
         }
       }
     }
@@ -526,22 +526,12 @@ wss.on("connection", (ws, req) => {
   const ip = (req && req.socket && req.socket.remoteAddress) || "?";
   const player = { id: nextId++, ws, name: "プレイヤー", character: null, room: null, spectating: null, presenceName: null, ip,
     ac: { strikes: [], lastPos: null, lastT: 0, shots: [], totalShots: 0, hits: 0, headshots: 0 } };
-  function banPlayer(reason) {
-    const until = Date.now() + BAN_MS;
-    bans.set("ip:" + player.ip, { until, reason });
-    if (player.name) bans.set("name:" + player.name, { until, reason });
-    schedulePersistSave();
-    console.log("BAN", player.name, player.ip, reason);
-    if (player.room) broadcast(player.room, { type: "banned", id: player.id, name: player.name, reason });
-    send(ws, { type: "banned", reason, until });
-    leaveRoom(player); leaveSpectate(player);
-    try { ws.close(4001, "banned"); } catch {}
-  }
+  function banPlayer(reason) { return; }
   function strike(reason, weight = 1) {
     const now = Date.now();
     player.ac.strikes = player.ac.strikes.filter((t) => now - t.at < 30000);
     for (let i = 0; i < weight; i++) player.ac.strikes.push({ at: now, reason });
-    if (player.ac.strikes.length >= 5) { banPlayer(reason); return true; }
+    return false;
     return false;
   }
   function requireLogin(msg) {
@@ -550,11 +540,7 @@ wss.on("connection", (ws, req) => {
     if (!/^[A-Za-z0-9_\-•.]+$/.test(name)) { send(ws, { type: "error", message: "ユーザーネームを半角英数字に変更してください", code: "rename_required" }); return null; }
     return name;
   }
-  function checkBanned(name) {
-    const b = banKeyCheck(player.ip, name || player.name);
-    if (b) { send(ws, { type: "banned", reason: b.reason, until: b.until }); try { ws.close(4001, "banned"); } catch {} return true; }
-    return false;
-  }
+  function checkBanned(name) { return false; }
   ws.isAlive = true;
   ws.on("pong", () => { ws.isAlive = true; });
 
@@ -844,10 +830,8 @@ wss.on("connection", (ws, req) => {
         player.ac.hits++;
         if (msg.headshot) player.ac.headshots++;
         if (player.ac.hits >= 25 && player.ac.headshots / player.ac.hits >= 0.92) {
-          banPlayer("AIエイム（異常なヘッドショット率）"); return;
         }
         if (player.ac.totalShots >= 40 && player.ac.hits / player.ac.totalShots >= 0.97) {
-          banPlayer("AIエイム（異常な命中率）"); return;
         }
         const target = room.players.get(msg.targetId);
         if (target && target.id !== player.id) {
