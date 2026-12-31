@@ -510,6 +510,7 @@ wss.on("connection", (ws, req) => {
           if (Number.isFinite(msg.prepSec)) room.prepSec = Math.max(5, Math.min(99, Math.round(msg.prepSec)));
           if (Number.isFinite(msg.matchMin)) room.matchMin = Math.max(5, Math.min(99, Math.round(msg.matchMin)));
           if (typeof msg.lateJoin === "boolean") room.lateJoin = msg.lateJoin;
+          if (typeof msg.allowMidJoin === "boolean") room.lateJoin = msg.allowMidJoin;
           broadcastPlayers(room);
         }
         break;
@@ -519,7 +520,8 @@ wss.on("connection", (ws, req) => {
         msg.name = accountName;
         if (checkBanned(cleanName(msg.name))) return;
         leaveRoom(player);
-        const code = makeCode();
+        let code = String(msg.code || "").trim().toUpperCase();
+        if (!/^[A-Z0-9]{4}$/.test(code) || rooms.has(code)) code = makeCode();
         if (!code) { send(ws, { type: "error", message: "部屋を作れませんでした" }); return; }
         const room = {
           code,
@@ -529,8 +531,8 @@ wss.on("connection", (ws, req) => {
           prepSec: Number.isFinite(msg.prepSec) ? Math.max(5, Math.min(99, Math.round(msg.prepSec))) : 30,
           matchMin: Number.isFinite(msg.matchMin) ? Math.max(5, Math.min(99, Math.round(msg.matchMin))) : 5,
           started: false,
-          lateJoin: msg.lateJoin !== false,
-          private: !!msg.private,
+          lateJoin: msg.lateJoin !== false && msg.allowMidJoin !== false,
+          private: !!msg.private || msg.public === false,
           password: typeof msg.password === "string" ? msg.password.slice(0, 20) : "",
           hostId: player.id,
           players: new Map(),
@@ -636,7 +638,14 @@ wss.on("connection", (ws, req) => {
             const speed = d / ((now - player.ac.lastT) / 1000);
             // Normal sprint/slide/portal/respawn can spike once; repeated
             // sustained impossible speed is treated as a speed hack.
-            if (speed > 45 && d > 10) { if (strike("スピードハック（異常な移動速度）")) return; }
+            if (speed > 45 && d > 10 && now > (player.ac.teleportGraceUntil || 0)) {
+              // Portal/dash/respawn teleports are exempt; only sustained
+              // repeated impossible speed counts as a speed hack.
+              player.ac.speedViolations = (player.ac.speedViolations || 0) + 1;
+              if (player.ac.speedViolations >= 3) { player.ac.speedViolations = 0; if (strike("スピードハック（異常な移動速度）")) return; }
+            } else if (speed <= 45) {
+              player.ac.speedViolations = 0;
+            }
           }
           player.ac.lastPos = { x: p.x, y: p.y, z: p.z };
           player.ac.lastT = now;
@@ -677,7 +686,18 @@ wss.on("connection", (ws, req) => {
       case "skill": {
         const room = player.room;
         if (!room) return;
+        player.ac.teleportGraceUntil = Date.now() + 3000;
+        player.ac.lastPos = null;
         broadcast(room, { type: "skill", id: player.id, skill: msg.skill, pos: msg.pos }, player.id);
+        break;
+      }
+      case "weaponDrop":
+      case "weaponPickup":
+      case "customSkin":
+      case "resume": {
+        const room = player.room;
+        if (!room) return;
+        broadcast(room, { ...msg, id: player.id }, player.id);
         break;
       }
       case "hit": {
@@ -756,7 +776,8 @@ wss.on("connection", (ws, req) => {
         player.character = msg.character || null;
         player.skin = msg.skin || null;
         if (!room) {
-          const code = makeCode();
+          let code = String(msg.code || "").trim().toUpperCase();
+        if (!/^[A-Z0-9]{4}$/.test(code) || rooms.has(code)) code = makeCode();
           if (!code) { send(ws, { type: "error", message: "部屋を作れませんでした" }); return; }
           room = {
             code, map: typeof msg.map === "string" ? msg.map : null,
