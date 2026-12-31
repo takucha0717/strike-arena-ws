@@ -5,6 +5,7 @@ const { WebSocketServer } = require("ws");
 
 const PORT = process.env.PORT || 10000;
 const MAX_PLAYERS = 10;
+const MAX_SPECTATORS = 50;
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
 const rooms = new Map(); // code -> { code, map, started, hostId, players: Map<id, player> }
@@ -61,6 +62,34 @@ function broadcast(room, obj, exceptId) {
   for (const p of room.players.values()) {
     if (p.id !== exceptId) send(p.ws, obj);
   }
+  if (room.spectators) {
+    for (const sp of room.spectators.values()) {
+      if (sp.id !== exceptId) send(sp.ws, obj);
+    }
+  }
+}
+
+function globalStats() {
+  let inMatch = 0;
+  const list = [];
+  for (const room of rooms.values()) {
+    if (room.started) inMatch += room.players.size;
+    list.push({
+      code: room.code, map: room.map, mode: room.mode || "solo",
+      players: room.players.size, spectators: room.spectators ? room.spectators.size : 0,
+      started: !!room.started,
+      names: [...room.players.values()].map((p) => p.name),
+    });
+  }
+  list.sort((a, b) => (b.started - a.started) || (b.players - a.players));
+  return { type: "globalStats", online: wss.clients.size, inMatch, rooms: list.slice(0, 30) };
+}
+
+function leaveSpectate(player) {
+  const room = player.spectating;
+  if (!room) return;
+  if (room.spectators) room.spectators.delete(player.id);
+  player.spectating = null;
 }
 
 function broadcastPlayers(room) {
@@ -77,6 +106,10 @@ function leaveRoom(player) {
   room.players.delete(player.id);
   player.room = null;
   if (room.players.size === 0) {
+    if (room.spectators) {
+      for (const sp of room.spectators.values()) { send(sp.ws, { type: "spectateEnded" }); sp.spectating = null; }
+      room.spectators.clear();
+    }
     rooms.delete(room.code);
     return;
   }
@@ -95,7 +128,7 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ server, path: "/ws" });
 
 wss.on("connection", (ws) => {
-  const player = { id: nextId++, ws, name: "プレイヤー", character: null, room: null, presenceName: null };
+  const player = { id: nextId++, ws, name: "プレイヤー", character: null, room: null, spectating: null, presenceName: null };
   ws.isAlive = true;
   ws.on("pong", () => { ws.isAlive = true; });
 
@@ -153,6 +186,7 @@ wss.on("connection", (ws) => {
           started: false,
           hostId: player.id,
           players: new Map(),
+          spectators: new Map(),
         };
         player.name = cleanName(msg.name);
         setPresence(player, player.name);
@@ -316,12 +350,41 @@ wss.on("connection", (ws) => {
         }
         break;
       }
+      case "globalStats": {
+        send(ws, globalStats());
+        break;
+      }
+      case "spectate": {
+        const code = String(msg.code || "").trim().toUpperCase();
+        const room = rooms.get(code);
+        if (!room) { send(ws, { type: "error", message: "その試合が見つかりません" }); return; }
+        if (!room.spectators) room.spectators = new Map();
+        if (room.spectators.size >= MAX_SPECTATORS) { send(ws, { type: "error", message: "観戦が満員です" }); return; }
+        leaveRoom(player);
+        leaveSpectate(player);
+        player.name = cleanName(msg.name);
+        setPresence(player, player.name);
+        player.spectating = room;
+        room.spectators.set(player.id, player);
+        send(ws, {
+          type: "spectating", code, id: player.id, map: room.map,
+          matches: room.matches || 1, mode: room.mode || "solo",
+          prepSec: room.prepSec || 30, matchMin: room.matchMin || 5,
+          started: !!room.started, players: playerList(room),
+        });
+        break;
+      }
+      case "stopSpectate": {
+        leaveSpectate(player);
+        break;
+      }
       case "pingMsg": {
         send(ws, { type: "pongMsg", t: msg.t });
         break;
       }
       case "leave": {
         leaveRoom(player);
+        leaveSpectate(player);
         break;
       }
       default:
@@ -329,8 +392,8 @@ wss.on("connection", (ws) => {
     }
   });
 
-  ws.on("close", () => { leaveRoom(player); clearPresence(player); });
-  ws.on("error", () => { leaveRoom(player); clearPresence(player); });
+  ws.on("close", () => { leaveRoom(player); leaveSpectate(player); clearPresence(player); });
+  ws.on("error", () => { leaveRoom(player); leaveSpectate(player); clearPresence(player); });
 });
 
 // Drop dead connections so rooms do not fill with ghosts.
