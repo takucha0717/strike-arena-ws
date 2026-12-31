@@ -1,6 +1,7 @@
 // STRIKE ARENA online battle server
 // Rooms with 4-character codes; relays player state / shots / hits between friends.
 const http = require("http");
+const crypto = require("crypto");
 const { WebSocketServer } = require("ws");
 
 const PORT = process.env.PORT || 10000;
@@ -133,6 +134,8 @@ function banKeyCheck(ip, name) {
   }
   return null;
 }
+const accounts = new Map(); // name -> {name, salt, hash, createdAt}
+const sessions = new Map(); // tokenHash -> {name, exp}
 const leaderboard = new Map(); // name -> {name,kills,wins,matches,xp,level,at}
 const reports = []; // {id, at, type, target, reason, detail, reporter, version}
 let nextReportId = 1;
@@ -158,6 +161,8 @@ function serializeState() {
     bans: [...bans.entries()].filter(([, b]) => b && b.until > now),
     reports: reports.slice(-500),
     leaderboard: [...leaderboard.values()],
+    accounts: [...accounts.values()],
+    sessions: [...sessions.entries()].filter(([, v]) => v && v.exp > now),
     nextReportId,
   });
 }
@@ -214,11 +219,21 @@ async function persistLoad() {
         if (e && typeof e.name === "string") leaderboard.set(e.name, e);
       }
     }
+    if (Array.isArray(data.accounts)) {
+      for (const a of data.accounts) {
+        if (a && typeof a.name === "string" && a.salt && a.hash) accounts.set(a.name, a);
+      }
+    }
+    if (Array.isArray(data.sessions)) {
+      for (const [k, v] of data.sessions) {
+        if (typeof k === "string" && v && v.exp > now) sessions.set(k, v);
+      }
+    }
     if (Number.isFinite(data.nextReportId) && data.nextReportId > nextReportId) {
       nextReportId = Math.floor(data.nextReportId);
     }
     persistReady = true;
-    console.log(`PERSIST loaded: bans=${bans.size} reports=${reports.length} leaderboard=${leaderboard.size}`);
+    console.log(`PERSIST loaded: bans=${bans.size} reports=${reports.length} leaderboard=${leaderboard.size} accounts=${accounts.size}`);
   } catch (e) {
     // Do not save this session: overwriting stored state with an empty
     // in-memory copy would wipe bans/reports/leaderboard.
@@ -234,6 +249,32 @@ for (const sig of ["SIGTERM", "SIGINT"]) {
   });
 }
 
+function hashPassword(password, salt) {
+  return crypto.scryptSync(String(password), salt, 64).toString("hex");
+}
+function tokenHash(token) {
+  return crypto.createHash("sha256").update(String(token)).digest("hex");
+}
+function issueToken(name) {
+  const token = crypto.randomBytes(32).toString("hex");
+  sessions.set(tokenHash(token), { name, exp: Date.now() + 30 * 24 * 3600 * 1000 });
+  schedulePersistSave();
+  return token;
+}
+function authName(token) {
+  if (!token) return null;
+  const sess = sessions.get(tokenHash(token));
+  if (!sess || sess.exp <= Date.now()) return null;
+  return sess.name;
+}
+const authRate = new Map();
+function authRateOk(ip) {
+  const now = Date.now();
+  const hits = (authRate.get(ip) || []).filter((t) => now - t < 3600000);
+  if (hits.length >= 30) return false;
+  hits.push(now); authRate.set(ip, hits);
+  return true;
+}
 function playersOnline() {
   let n = 0;
   for (const set of presence.values()) n += set.size;
@@ -246,6 +287,58 @@ const server = http.createServer((req, res) => {
     "Access-Control-Allow-Headers": "Content-Type",
   };
   if (req.method === "OPTIONS") { res.writeHead(204, cors); res.end(); return; }
+  if (["/register", "/login", "/logout", "/me", "/account/delete"].includes(req.url) && req.method === "POST") {
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 20000) req.destroy(); });
+    req.on("end", () => {
+      let msg;
+      try { msg = JSON.parse(body); } catch { res.writeHead(400, { ...cors, "Content-Type": "application/json" }); res.end('{"ok":false,"error":"bad"}'); return; }
+      const ip = req.socket.remoteAddress || "?";
+      const reply = (code, obj) => { res.writeHead(code, { ...cors, "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify(obj)); };
+      if (req.url === "/me") {
+        const name = authName(msg.token);
+        if (!name) return reply(401, { ok: false, error: "not_logged_in" });
+        return reply(200, { ok: true, name, entry: leaderboard.get(name) || null });
+      }
+      if (req.url === "/logout") {
+        if (msg.token) { sessions.delete(tokenHash(msg.token)); schedulePersistSave(); }
+        return reply(200, { ok: true });
+      }
+      if (!authRateOk(ip)) return reply(429, { ok: false, error: "rate" });
+      const name = cleanName(msg.name);
+      const password = String(msg.password || "");
+      if (req.url === "/register") {
+        if (!name || name.length < 2 || name.length > 16) return reply(400, { ok: false, error: "name" });
+        if (password.length < 6 || password.length > 72) return reply(400, { ok: false, error: "password" });
+        if (accounts.has(name)) return reply(409, { ok: false, error: "exists" });
+        const salt = crypto.randomBytes(16).toString("hex");
+        accounts.set(name, { name, salt, hash: hashPassword(password, salt), createdAt: new Date().toISOString() });
+        const token = issueToken(name);
+        schedulePersistSave();
+        return reply(200, { ok: true, name, token });
+      }
+      if (req.url === "/login") {
+        const acc = accounts.get(name);
+        if (!acc) return reply(401, { ok: false, error: "not_found" });
+        const hash = hashPassword(password, acc.salt);
+        if (!crypto.timingSafeEqual(Buffer.from(hash), Buffer.from(acc.hash))) return reply(401, { ok: false, error: "wrong_password" });
+        const token = issueToken(name);
+        return reply(200, { ok: true, name, token, entry: leaderboard.get(name) || null });
+      }
+      if (req.url === "/account/delete") {
+        const myName = authName(msg.token);
+        if (!myName) return reply(401, { ok: false, error: "not_logged_in" });
+        const acc = accounts.get(myName);
+        if (!acc || hashPassword(password, acc.salt) !== acc.hash) return reply(401, { ok: false, error: "wrong_password" });
+        accounts.delete(myName);
+        for (const [k, v] of sessions) if (v.name === myName) sessions.delete(k);
+        schedulePersistSave();
+        return reply(200, { ok: true });
+      }
+      return reply(404, { ok: false });
+    });
+    return;
+  }
   if (req.url === "/report" && req.method === "POST") {
     let body = "";
     req.on("data", (c) => { body += c; if (body.length > 20000) req.destroy(); });
