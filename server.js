@@ -42,7 +42,7 @@ function makeCode() {
 }
 
 function cleanName(name) {
-  const n = String(name || "").trim().slice(0, 12);
+  const n = String(name || "").trim().slice(0, 16);
   return n || "プレイヤー";
 }
 
@@ -319,7 +319,7 @@ const server = http.createServer((req, res) => {
     "Access-Control-Allow-Headers": "Content-Type",
   };
   if (req.method === "OPTIONS") { res.writeHead(204, cors); res.end(); return; }
-  if (["/register", "/login", "/logout", "/me", "/account/delete", "/account/data", "/account/data/get"].includes(req.url) && req.method === "POST") {
+  if (["/register", "/login", "/logout", "/me", "/account/delete", "/account/data", "/account/data/get", "/account/rename"].includes(req.url) && req.method === "POST") {
     let body = "";
     req.on("data", (c) => { body += c; if (body.length > 20000) req.destroy(); });
     req.on("end", () => {
@@ -359,7 +359,7 @@ const server = http.createServer((req, res) => {
       const name = cleanName(msg.name);
       const password = String(msg.password || "");
       if (req.url === "/register") {
-        if (!name || name.length < 2 || name.length > 16) return reply(400, { ok: false, error: "name" });
+        if (!name || name.length < 2 || name.length > 16 || !/^[A-Za-z0-9_\-•.]+$/.test(name)) return reply(400, { ok: false, error: "name" });
         if (password.length < 6 || password.length > 72) return reply(400, { ok: false, error: "password" });
         const lowerName = name.toLowerCase();
         for (const existing of accounts.keys()) { if (existing.toLowerCase() === lowerName) return reply(409, { ok: false, error: "exists" }); }
@@ -376,6 +376,29 @@ const server = http.createServer((req, res) => {
         if (!crypto.timingSafeEqual(Buffer.from(hash), Buffer.from(acc.hash))) return reply(401, { ok: false, error: "wrong_password" });
         const token = issueToken(name);
         return reply(200, { ok: true, name, token, entry: leaderboard.get(name) || null, data: acc.data || null });
+      }
+      if (req.url === "/account/rename") {
+        const myName = authName(msg.token);
+        if (!myName) return reply(401, { ok: false, error: "not_logged_in" });
+        const newName = String(msg.newName || "").trim();
+        if (!/^[A-Za-z0-9_\-•.]{2,16}$/.test(newName)) return reply(400, { ok: false, error: "name" });
+        const lowerNew = newName.toLowerCase();
+        for (const existing of accounts.keys()) { if (existing !== myName && existing.toLowerCase() === lowerNew) return reply(409, { ok: false, error: "exists" }); }
+        const acc = accounts.get(myName);
+        if (!acc) return reply(404, { ok: false, error: "not_found" });
+        const forced = !/^[A-Za-z0-9_\-•.]+$/.test(myName);
+        if (!forced && acc.renamedAt && Date.now() - Date.parse(acc.renamedAt) < 30 * 24 * 3600 * 1000) {
+          return reply(429, { ok: false, error: "rename_cooldown", nextRenameAt: new Date(Date.parse(acc.renamedAt) + 30 * 24 * 3600 * 1000).toISOString() });
+        }
+        acc.renamedAt = new Date().toISOString();
+        accounts.delete(myName);
+        acc.name = newName;
+        accounts.set(newName, acc);
+        for (const v of sessions.values()) if (v.name === myName) v.name = newName;
+        const lb = leaderboard.get(myName);
+        if (lb) { leaderboard.delete(myName); lb.name = newName; leaderboard.set(newName, lb); }
+        schedulePersistSave();
+        return reply(200, { ok: true, name: newName });
       }
       if (req.url === "/account/delete") {
         const myName = authName(msg.token);
@@ -463,6 +486,7 @@ wss.on("connection", (ws, req) => {
   function requireLogin(msg) {
     const name = authName(msg && msg.token);
     if (!name) { send(ws, { type: "error", message: "ログインが必要です", code: "login_required" }); return null; }
+    if (!/^[A-Za-z0-9_\-•.]+$/.test(name)) { send(ws, { type: "error", message: "ユーザーネームを半角英数字に変更してください", code: "rename_required" }); return null; }
     return name;
   }
   function checkBanned(name) {
@@ -543,7 +567,7 @@ wss.on("connection", (ws, req) => {
         if (room && room.hostId === player.id) {
           if (typeof msg.map === "string") room.map = msg.map;
           if (Number.isFinite(msg.matches)) room.matches = Math.max(1, Math.min(10, Math.round(msg.matches)));
-          if (msg.mode === "solo" || msg.mode === "team" || msg.mode === "bomb") room.mode = msg.mode;
+          if (msg.mode === "solo" || msg.mode === "team" || msg.mode === "bomb" || msg.mode === "car") room.mode = msg.mode;
           if (Number.isFinite(msg.prepSec)) room.prepSec = Math.max(5, Math.min(99, Math.round(msg.prepSec)));
           if (Number.isFinite(msg.matchMin)) room.matchMin = Math.max(5, Math.min(99, Math.round(msg.matchMin)));
           if (typeof msg.lateJoin === "boolean") room.lateJoin = msg.lateJoin;
@@ -564,7 +588,7 @@ wss.on("connection", (ws, req) => {
           code,
           map: typeof msg.map === "string" ? msg.map : null,
           matches: Number.isFinite(msg.matches) ? Math.max(1, Math.min(10, Math.round(msg.matches))) : 1,
-          mode: (msg.mode === "team" || msg.mode === "bomb") ? msg.mode : "solo",
+          mode: (msg.mode === "team" || msg.mode === "bomb" || msg.mode === "car") ? msg.mode : "solo",
           prepSec: Number.isFinite(msg.prepSec) ? Math.max(5, Math.min(99, Math.round(msg.prepSec))) : 30,
           matchMin: Number.isFinite(msg.matchMin) ? Math.max(5, Math.min(99, Math.round(msg.matchMin))) : 5,
           started: false,
@@ -643,7 +667,7 @@ wss.on("connection", (ws, req) => {
         const room = player.room;
         if (room && room.hostId === player.id) {
           if (Number.isFinite(msg.matches)) room.matches = Math.max(1, Math.min(10, Math.round(msg.matches)));
-          if (msg.mode === "solo" || msg.mode === "team" || msg.mode === "bomb") room.mode = msg.mode;
+          if (msg.mode === "solo" || msg.mode === "team" || msg.mode === "bomb" || msg.mode === "car") room.mode = msg.mode;
           if (typeof msg.map === "string") room.map = msg.map;
           if (Number.isFinite(msg.prepSec)) room.prepSec = Math.max(5, Math.min(99, Math.round(msg.prepSec)));
           if (Number.isFinite(msg.matchMin)) room.matchMin = Math.max(5, Math.min(99, Math.round(msg.matchMin)));
@@ -730,6 +754,7 @@ wss.on("connection", (ws, req) => {
         broadcast(room, { type: "skill", id: player.id, skill: msg.skill, pos: msg.pos }, player.id);
         break;
       }
+      case "carState":
       case "bombPlant":
       case "bombDefuse":
       case "bombChan":
@@ -826,7 +851,7 @@ wss.on("connection", (ws, req) => {
           if (!code) { send(ws, { type: "error", message: "部屋を作れませんでした" }); return; }
           room = {
             code, map: typeof msg.map === "string" ? msg.map : null,
-            matches: 1, mode: (msg.mode === "team" || msg.mode === "bomb") ? msg.mode : "solo",
+            matches: 1, mode: (msg.mode === "team" || msg.mode === "bomb" || msg.mode === "car") ? msg.mode : "solo",
             prepSec: 30, matchMin: 5, started: false, private: false, password: "",
             hostId: player.id, players: new Map(), spectators: new Map(), quick: true,
           };
