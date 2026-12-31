@@ -450,6 +450,12 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ ok: true, maintenance: false, version: SERVER_VERSION, online: playersOnline(), inMatch: globalStats().inMatch, rooms: rooms.size, at: new Date().toISOString() }));
     return;
   }
+  if (req.url === "/users" && req.method === "GET") {
+    res.writeHead(200, { "content-type": "application/json", ...cors });
+    const users = [...accounts.values()].map(a => a.name).sort((x, y) => x.toLowerCase().localeCompare(y.toLowerCase()));
+    res.end(JSON.stringify({ ok: true, count: users.length, users }));
+    return;
+  }
   if (req.url === "/reports" && req.method === "GET") {
     res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8" });
     res.end(JSON.stringify({ ok: true, count: reports.length, reports: reports.slice(-200) }));
