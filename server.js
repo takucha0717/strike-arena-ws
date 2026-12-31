@@ -282,6 +282,22 @@ function playersOnline() {
   return n;
 }
 const server = http.createServer((req, res) => {
+  if (req.method === "POST" && req.url === "/admin/unban") {
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
+    req.on("end", () => {
+      let msg = {};
+      try { msg = JSON.parse(body || "{}"); } catch (e) {}
+      const secret = process.env.PERSIST_SECRET || "";
+      if (!secret || msg.secret !== secret) { res.writeHead(401, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: false })); }
+      const cleared = bans.size;
+      bans.clear();
+      schedulePersistSave();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, cleared }));
+    });
+    return;
+  }
   if (req.method === "POST" && req.url === "/admin/reload") {
     let body = "";
     req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
@@ -604,14 +620,14 @@ wss.on("connection", (ws, req) => {
         const room = player.room;
         if (!room) return;
         // Anti-cheat: impossible HP/shield, flight, sustained teleport-speed.
-        if ((Number.isFinite(msg.hp) && msg.hp > 100) || (Number.isFinite(msg.shield) && msg.shield > 100)) {
+        if ((Number.isFinite(msg.hp) && msg.hp > 200) || (Number.isFinite(msg.shield) && msg.shield > 100)) {
           if (strike("不正なHP/シールド値", 3)) return;
         }
         const p = Array.isArray(msg.pos) ? { x: msg.pos[0], y: msg.pos[1], z: msg.pos[2] }
           : (msg.pos && typeof msg.pos === "object" ? msg.pos : null);
         if (p && [p.x, p.y, p.z].every(Number.isFinite)) {
           const now = Date.now();
-          if (p.y > 90) { if (strike("飛行（異常な高度）")) return; }
+          if (p.y > 220) { if (strike("飛行（異常な高度）")) return; }
           if (player.ac.lastPos && now - player.ac.lastT > 50) {
             const d = Math.hypot(p.x - player.ac.lastPos.x, p.z - player.ac.lastPos.z);
             const speed = d / ((now - player.ac.lastT) / 1000);
