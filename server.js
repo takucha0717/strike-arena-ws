@@ -138,6 +138,102 @@ const reports = []; // {id, at, type, target, reason, detail, reporter, version}
 let nextReportId = 1;
 const reportRate = new Map(); // ip -> [timestamps]
 
+// --- Persistence (optional): bans / reports / leaderboard survive restarts ---
+// Set PERSIST_URL (base URL of the strike-arena-persist Worker) and
+// PERSIST_SECRET in the environment. Without them the server runs
+// memory-only exactly as before.
+const PERSIST_URL = (process.env.PERSIST_URL || "").replace(/\/$/, "");
+const PERSIST_SECRET = process.env.PERSIST_SECRET || "";
+const persistEnabled = !!(PERSIST_URL && PERSIST_SECRET);
+let persistReady = false; // true only after a successful initial load
+let persistTimer = null;
+let persistSaving = false;
+let persistDirty = false;
+
+function serializeState() {
+  const now = Date.now();
+  return JSON.stringify({
+    v: 1,
+    savedAt: new Date().toISOString(),
+    bans: [...bans.entries()].filter(([, b]) => b && b.until > now),
+    reports: reports.slice(-500),
+    leaderboard: [...leaderboard.values()],
+    nextReportId,
+  });
+}
+
+async function persistSaveNow() {
+  if (!persistEnabled || !persistReady) return;
+  if (persistSaving) { persistDirty = true; return; }
+  persistSaving = true;
+  try {
+    const res = await fetch(PERSIST_URL + "/state", {
+      method: "PUT",
+      headers: { "content-type": "application/json", "x-secret": PERSIST_SECRET, "user-agent": "strike-arena-server/1.0" },
+      body: serializeState(),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) console.log("PERSIST save failed:", res.status);
+  } catch (e) {
+    console.log("PERSIST save error:", e && e.message);
+  } finally {
+    persistSaving = false;
+    if (persistDirty) { persistDirty = false; schedulePersistSave(); }
+  }
+}
+
+function schedulePersistSave() {
+  if (!persistEnabled || !persistReady) return;
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => { persistTimer = null; persistSaveNow(); }, 2000);
+  if (persistTimer.unref) persistTimer.unref();
+}
+
+async function persistLoad() {
+  if (!persistEnabled) { console.log("PERSIST disabled (no PERSIST_URL/PERSIST_SECRET); memory-only mode"); return; }
+  try {
+    const res = await fetch(PERSIST_URL + "/state", {
+      headers: { "x-secret": PERSIST_SECRET, "user-agent": "strike-arena-server/1.0" },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    const now = Date.now();
+    if (Array.isArray(data.bans)) {
+      for (const [k, b] of data.bans) {
+        if (typeof k === "string" && b && Number.isFinite(b.until) && b.until > now) {
+          bans.set(k, { until: b.until, reason: String(b.reason || "") });
+        }
+      }
+    }
+    if (Array.isArray(data.reports)) {
+      for (const r of data.reports.slice(-500)) if (r && typeof r === "object") reports.push(r);
+    }
+    if (Array.isArray(data.leaderboard)) {
+      for (const e of data.leaderboard) {
+        if (e && typeof e.name === "string") leaderboard.set(e.name, e);
+      }
+    }
+    if (Number.isFinite(data.nextReportId) && data.nextReportId > nextReportId) {
+      nextReportId = Math.floor(data.nextReportId);
+    }
+    persistReady = true;
+    console.log(`PERSIST loaded: bans=${bans.size} reports=${reports.length} leaderboard=${leaderboard.size}`);
+  } catch (e) {
+    // Do not save this session: overwriting stored state with an empty
+    // in-memory copy would wipe bans/reports/leaderboard.
+    console.log("PERSIST load failed (saving disabled this session):", e && e.message);
+  }
+}
+
+for (const sig of ["SIGTERM", "SIGINT"]) {
+  process.on(sig, async () => {
+    if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
+    try { await persistSaveNow(); } catch {}
+    process.exit(0);
+  });
+}
+
 function playersOnline() {
   let n = 0;
   for (const set of presence.values()) n += set.size;
@@ -174,6 +270,7 @@ const server = http.createServer((req, res) => {
       };
       reports.push(report);
       if (reports.length > 500) reports.shift();
+      schedulePersistSave();
       console.log("REPORT", JSON.stringify(report));
       res.writeHead(200, { ...cors, "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, id: report.id }));
@@ -204,6 +301,7 @@ wss.on("connection", (ws, req) => {
     const until = Date.now() + BAN_MS;
     bans.set("ip:" + player.ip, { until, reason });
     if (player.name) bans.set("name:" + player.name, { until, reason });
+    schedulePersistSave();
     console.log("BAN", player.name, player.ip, reason);
     if (player.room) broadcast(player.room, { type: "banned", id: player.id, name: player.name, reason });
     send(ws, { type: "banned", reason, until });
@@ -480,20 +578,6 @@ wss.on("connection", (ws, req) => {
       case "signal": {
         const room = player.room;
         if (!room) return;
-        if (!Number.isFinite(msg.damage) || msg.damage <= 0 || msg.damage > 150) {
-          if (strike("不正なダメージ値", 2)) return;
-          return;
-        }
-        // AI aimbot heuristics: near-perfect accuracy / headshot ratio
-        // over a large sample is not humanly plausible.
-        player.ac.hits++;
-        if (msg.headshot) player.ac.headshots++;
-        if (player.ac.hits >= 25 && player.ac.headshots / player.ac.hits >= 0.92) {
-          banPlayer("AIエイム（異常なヘッドショット率）"); return;
-        }
-        if (player.ac.totalShots >= 40 && player.ac.hits / player.ac.totalShots >= 0.97) {
-          banPlayer("AIエイム（異常な命中率）"); return;
-        }
         const target = room.players.get(msg.targetId);
         if (target && target.id !== player.id) {
           send(target.ws, { type: "signal", fromId: player.id, data: msg.data });
@@ -544,6 +628,7 @@ wss.on("connection", (ws, req) => {
         cur.level = Math.floor(Math.sqrt(cur.xp / 100)) + 1;
         cur.at = new Date().toISOString();
         leaderboard.set(name, cur);
+        schedulePersistSave();
         send(ws, { type: "scoreSaved", entry: cur });
         break;
       }
@@ -607,6 +692,8 @@ setInterval(() => {
   }
 }, 30000);
 
-server.listen(PORT, () => {
-  console.log(`STRIKE ARENA ws server listening on ${PORT}`);
+persistLoad().finally(() => {
+  server.listen(PORT, () => {
+    console.log(`STRIKE ARENA ws server listening on ${PORT}`);
+  });
 });
