@@ -408,6 +408,11 @@ wss.on("connection", (ws, req) => {
     if (player.ac.strikes.length >= 5) { banPlayer(reason); return true; }
     return false;
   }
+  function requireLogin(msg) {
+    const name = authName(msg && msg.token);
+    if (!name) { send(ws, { type: "error", message: "ログインが必要です", code: "login_required" }); return null; }
+    return name;
+  }
   function checkBanned(name) {
     const b = banKeyCheck(player.ip, name || player.name);
     if (b) { send(ws, { type: "banned", reason: b.reason, until: b.until }); try { ws.close(4001, "banned"); } catch {} return true; }
@@ -457,6 +462,8 @@ wss.on("connection", (ws, req) => {
         break;
       }
       case "create": {
+        const accountName = requireLogin(msg); if (!accountName) return;
+        msg.name = accountName;
         if (checkBanned(cleanName(msg.name))) return;
         leaveRoom(player);
         const code = makeCode();
@@ -487,6 +494,8 @@ wss.on("connection", (ws, req) => {
         break;
       }
       case "join": {
+        const accountName = requireLogin(msg); if (!accountName) return;
+        msg.name = accountName;
         if (checkBanned(cleanName(msg.name))) return;
         const code = String(msg.code || "").trim().toUpperCase();
         const room = rooms.get(code);
@@ -678,6 +687,8 @@ wss.on("connection", (ws, req) => {
         break;
       }
       case "quickMatch": {
+        const accountName = requireLogin(msg); if (!accountName) return;
+        msg.name = accountName;
         if (checkBanned(cleanName(msg.name))) return;
         // Join a public waiting room with space, or create one.
         let room = null;
@@ -735,6 +746,7 @@ wss.on("connection", (ws, req) => {
         break;
       }
       case "spectate": {
+        if (!requireLogin(msg)) return;
         const code = String(msg.code || "").trim().toUpperCase();
         const room = rooms.get(code);
         if (!room) { send(ws, { type: "error", message: "その試合が見つかりません" }); return; }
