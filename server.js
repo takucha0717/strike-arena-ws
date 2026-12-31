@@ -298,6 +298,20 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (req.method === "POST" && req.url === "/admin/users") {
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
+    req.on("end", () => {
+      let msg = {};
+      try { msg = JSON.parse(body || "{}"); } catch (e) {}
+      const secret = process.env.PERSIST_SECRET || "";
+      if (!secret || msg.secret !== secret) { res.writeHead(401, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: false })); }
+      const users = [...accounts.values()].map(a => a.name).sort((x, y) => x.toLowerCase().localeCompare(y.toLowerCase()));
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, count: users.length, users }));
+    });
+    return;
+  }
   if (req.method === "POST" && req.url === "/admin/reload") {
     let body = "";
     req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
@@ -448,12 +462,6 @@ const server = http.createServer((req, res) => {
   if (req.url === "/status" && req.method === "GET") {
     res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8" });
     res.end(JSON.stringify({ ok: true, maintenance: false, version: SERVER_VERSION, online: playersOnline(), inMatch: globalStats().inMatch, rooms: rooms.size, at: new Date().toISOString() }));
-    return;
-  }
-  if (req.url === "/users" && req.method === "GET") {
-    res.writeHead(200, { "content-type": "application/json", ...cors });
-    const users = [...accounts.values()].map(a => a.name).sort((x, y) => x.toLowerCase().localeCompare(y.toLowerCase()));
-    res.end(JSON.stringify({ ok: true, count: users.length, users }));
     return;
   }
   if (req.url === "/reports" && req.method === "GET") {
