@@ -312,6 +312,27 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (req.method === "POST" && req.url === "/admin/reset-password") {
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
+    req.on("end", () => {
+      let msg = {};
+      try { msg = JSON.parse(body || "{}"); } catch (e) {}
+      const secret = process.env.PERSIST_SECRET || "";
+      if (!secret || msg.secret !== secret) { res.writeHead(401, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: false })); }
+      const name = String(msg.name || "");
+      const acc = accounts.get(name);
+      if (!acc) { res.writeHead(404, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: false, error: "not_found" })); }
+      const newPassword = crypto.randomBytes(6).toString("base64url");
+      acc.salt = crypto.randomBytes(16).toString("hex");
+      acc.hash = hashPassword(newPassword, acc.salt);
+      for (const [th, sess] of sessions) if (sess.name === name) sessions.delete(th);
+      schedulePersistSave();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, name, newPassword }));
+    });
+    return;
+  }
   if (req.method === "POST" && req.url === "/admin/reload") {
     let body = "";
     req.on("data", (c) => { body += c; if (body.length > 10000) req.destroy(); });
