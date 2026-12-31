@@ -121,6 +121,18 @@ function leaveRoom(player) {
   broadcastPlayers(room);
 }
 
+const bans = new Map(); // key(ip:/name:) -> {until, reason}
+const BAN_MS = 24 * 3600 * 1000;
+function banKeyCheck(ip, name) {
+  const now = Date.now();
+  for (const k of ["ip:" + ip, name ? "name:" + name : null]) {
+    if (!k) continue;
+    const b = bans.get(k);
+    if (b && b.until > now) return b;
+    if (b) bans.delete(k);
+  }
+  return null;
+}
 const leaderboard = new Map(); // name -> {name,kills,wins,matches,xp,level,at}
 const reports = []; // {id, at, type, target, reason, detail, reporter, version}
 let nextReportId = 1;
@@ -174,8 +186,32 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocketServer({ server, path: "/ws" });
 
-wss.on("connection", (ws) => {
-  const player = { id: nextId++, ws, name: "プレイヤー", character: null, room: null, spectating: null, presenceName: null };
+wss.on("connection", (ws, req) => {
+  const ip = (req && req.socket && req.socket.remoteAddress) || "?";
+  const player = { id: nextId++, ws, name: "プレイヤー", character: null, room: null, spectating: null, presenceName: null, ip,
+    ac: { strikes: [], lastPos: null, lastT: 0, shots: [], totalShots: 0, hits: 0, headshots: 0 } };
+  function banPlayer(reason) {
+    const until = Date.now() + BAN_MS;
+    bans.set("ip:" + player.ip, { until, reason });
+    if (player.name) bans.set("name:" + player.name, { until, reason });
+    console.log("BAN", player.name, player.ip, reason);
+    if (player.room) broadcast(player.room, { type: "banned", id: player.id, name: player.name, reason });
+    send(ws, { type: "banned", reason, until });
+    leaveRoom(player); leaveSpectate(player);
+    try { ws.close(4001, "banned"); } catch {}
+  }
+  function strike(reason, weight = 1) {
+    const now = Date.now();
+    player.ac.strikes = player.ac.strikes.filter((t) => now - t.at < 30000);
+    for (let i = 0; i < weight; i++) player.ac.strikes.push({ at: now, reason });
+    if (player.ac.strikes.length >= 5) { banPlayer(reason); return true; }
+    return false;
+  }
+  function checkBanned(name) {
+    const b = banKeyCheck(player.ip, name || player.name);
+    if (b) { send(ws, { type: "banned", reason: b.reason, until: b.until }); try { ws.close(4001, "banned"); } catch {} return true; }
+    return false;
+  }
   ws.isAlive = true;
   ws.on("pong", () => { ws.isAlive = true; });
 
@@ -220,6 +256,7 @@ wss.on("connection", (ws) => {
         break;
       }
       case "create": {
+        if (checkBanned(cleanName(msg.name))) return;
         leaveRoom(player);
         const code = makeCode();
         if (!code) { send(ws, { type: "error", message: "部屋を作れませんでした" }); return; }
@@ -249,6 +286,7 @@ wss.on("connection", (ws) => {
         break;
       }
       case "join": {
+        if (checkBanned(cleanName(msg.name))) return;
         const code = String(msg.code || "").trim().toUpperCase();
         const room = rooms.get(code);
         if (!room) { send(ws, { type: "error", message: "そのコードの部屋が見つかりません" }); return; }
@@ -319,6 +357,25 @@ wss.on("connection", (ws) => {
       case "state": {
         const room = player.room;
         if (!room) return;
+        // Anti-cheat: impossible HP/shield, flight, sustained teleport-speed.
+        if ((Number.isFinite(msg.hp) && msg.hp > 100) || (Number.isFinite(msg.shield) && msg.shield > 100)) {
+          if (strike("不正なHP/シールド値", 3)) return;
+        }
+        const p = Array.isArray(msg.pos) ? { x: msg.pos[0], y: msg.pos[1], z: msg.pos[2] }
+          : (msg.pos && typeof msg.pos === "object" ? msg.pos : null);
+        if (p && [p.x, p.y, p.z].every(Number.isFinite)) {
+          const now = Date.now();
+          if (p.y > 90) { if (strike("飛行（異常な高度）")) return; }
+          if (player.ac.lastPos && now - player.ac.lastT > 50) {
+            const d = Math.hypot(p.x - player.ac.lastPos.x, p.z - player.ac.lastPos.z);
+            const speed = d / ((now - player.ac.lastT) / 1000);
+            // Normal sprint/slide/portal/respawn can spike once; repeated
+            // sustained impossible speed is treated as a speed hack.
+            if (speed > 45 && d > 10) { if (strike("スピードハック（異常な移動速度）")) return; }
+          }
+          player.ac.lastPos = { x: p.x, y: p.y, z: p.z };
+          player.ac.lastT = now;
+        }
         broadcast(room, {
           type: "state", id: player.id,
           pos: msg.pos, yaw: msg.yaw, pitch: msg.pitch,
@@ -341,6 +398,11 @@ wss.on("connection", (ws) => {
       case "shoot": {
         const room = player.room;
         if (!room) return;
+        const nowS = Date.now();
+        player.ac.shots = player.ac.shots.filter((t) => nowS - t < 1000);
+        player.ac.shots.push(nowS);
+        player.ac.totalShots++;
+        if (player.ac.shots.length > 30) { if (strike("連射ハック（異常な発射速度）")) return; }
         broadcast(room, {
           type: "shoot", id: player.id,
           weapon: msg.weapon, origin: msg.origin, dir: msg.dir,
@@ -356,6 +418,20 @@ wss.on("connection", (ws) => {
       case "hit": {
         const room = player.room;
         if (!room) return;
+        if (!Number.isFinite(msg.damage) || msg.damage <= 0 || msg.damage > 150) {
+          if (strike("不正なダメージ値", 2)) return;
+          return;
+        }
+        // AI aimbot heuristics: near-perfect accuracy / headshot ratio
+        // over a large sample is not humanly plausible.
+        player.ac.hits++;
+        if (msg.headshot) player.ac.headshots++;
+        if (player.ac.hits >= 25 && player.ac.headshots / player.ac.hits >= 0.92) {
+          banPlayer("AIエイム（異常なヘッドショット率）"); return;
+        }
+        if (player.ac.totalShots >= 40 && player.ac.hits / player.ac.totalShots >= 0.97) {
+          banPlayer("AIエイム（異常な命中率）"); return;
+        }
         const target = room.players.get(msg.targetId);
         if (target && target.id !== player.id) {
           send(target.ws, {
@@ -394,6 +470,20 @@ wss.on("connection", (ws) => {
       case "signal": {
         const room = player.room;
         if (!room) return;
+        if (!Number.isFinite(msg.damage) || msg.damage <= 0 || msg.damage > 150) {
+          if (strike("不正なダメージ値", 2)) return;
+          return;
+        }
+        // AI aimbot heuristics: near-perfect accuracy / headshot ratio
+        // over a large sample is not humanly plausible.
+        player.ac.hits++;
+        if (msg.headshot) player.ac.headshots++;
+        if (player.ac.hits >= 25 && player.ac.headshots / player.ac.hits >= 0.92) {
+          banPlayer("AIエイム（異常なヘッドショット率）"); return;
+        }
+        if (player.ac.totalShots >= 40 && player.ac.hits / player.ac.totalShots >= 0.97) {
+          banPlayer("AIエイム（異常な命中率）"); return;
+        }
         const target = room.players.get(msg.targetId);
         if (target && target.id !== player.id) {
           send(target.ws, { type: "signal", fromId: player.id, data: msg.data });
@@ -401,6 +491,7 @@ wss.on("connection", (ws) => {
         break;
       }
       case "quickMatch": {
+        if (checkBanned(cleanName(msg.name))) return;
         // Join a public waiting room with space, or create one.
         let room = null;
         for (const r of rooms.values()) {
