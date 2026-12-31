@@ -511,6 +511,9 @@ wss.on("connection", (ws, req) => {
         }
         break;
       }
+      case "homeInvite":
+      case "homeInviteAccept":
+      case "homeInviteDecline":
       case "friendRequest":
       case "friendAccept":
       case "friendDecline": {
@@ -566,6 +569,8 @@ wss.on("connection", (ws, req) => {
           matchMin: Number.isFinite(msg.matchMin) ? Math.max(5, Math.min(99, Math.round(msg.matchMin))) : 5,
           started: false,
           lateJoin: msg.lateJoin !== false && msg.allowMidJoin !== false,
+          home: !!msg.home,
+          maxPlayers: Number.isFinite(msg.maxPlayers) ? Math.max(2, Math.min(MAX_PLAYERS, Math.round(msg.maxPlayers))) : MAX_PLAYERS,
           private: !!msg.private || msg.public === false,
           password: typeof msg.password === "string" ? msg.password.slice(0, 20) : "",
           hostId: player.id,
@@ -590,7 +595,7 @@ wss.on("connection", (ws, req) => {
         const code = String(msg.code || "").trim().toUpperCase();
         const room = rooms.get(code);
         if (!room) { send(ws, { type: "error", message: "そのコードの部屋が見つかりません" }); return; }
-        if (room.players.size >= MAX_PLAYERS) { send(ws, { type: "error", message: "部屋が満員です" }); return; }
+        if (room.players.size >= (room.maxPlayers || MAX_PLAYERS)) { send(ws, { type: "error", message: "部屋が満員です" }); return; }
         if (room.password && String(msg.password || "") !== room.password) { send(ws, { type: "error", message: "パスワードが違います" }); return; }
         if (room.started && room.lateJoin === false) { send(ws, { type: "error", message: "この部屋は途中参戦できません（観戦はできます）", code: "late_join_off" }); return; }
         leaveRoom(player);
@@ -725,6 +730,8 @@ wss.on("connection", (ws, req) => {
         broadcast(room, { type: "skill", id: player.id, skill: msg.skill, pos: msg.pos }, player.id);
         break;
       }
+      case "homeEmote":
+      case "potionPickup":
       case "weaponDrop":
       case "weaponPickup":
       case "customSkin":
