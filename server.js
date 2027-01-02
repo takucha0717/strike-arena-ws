@@ -80,7 +80,7 @@ function globalStats(includePrivate) {
     list.push({
       code: room.code, map: room.map, mode: room.mode || "solo",
       players: room.players.size, spectators: room.spectators ? room.spectators.size : 0,
-      started: !!room.started, lateJoin: room.lateJoin !== false, private: !!room.private,
+      started: !!room.started, lateJoin: room.lateJoin !== false, private: !!room.private, botMatch: !!room.botMatch, spectateOnly: !!room.spectateOnly,
       names: [...room.players.values()].map((p) => p.name),
     });
   }
@@ -641,7 +641,9 @@ wss.on("connection", (ws, req) => {
           started: false,
           lateJoin: msg.lateJoin !== false && msg.allowMidJoin !== false,
           home: !!msg.home,
-          maxPlayers: Number.isFinite(msg.maxPlayers) ? Math.max(2, Math.min(MAX_PLAYERS, Math.round(msg.maxPlayers))) : MAX_PLAYERS,
+          maxPlayers: Number.isFinite(msg.maxPlayers) ? Math.max(1, Math.min(MAX_PLAYERS, Math.round(msg.maxPlayers))) : MAX_PLAYERS,
+          botMatch: !!msg.botMatch,
+          spectateOnly: !!msg.spectateOnly,
           private: !!msg.private || msg.public === false,
           password: typeof msg.password === "string" ? msg.password.slice(0, 20) : "",
           hostId: player.id,
@@ -666,6 +668,7 @@ wss.on("connection", (ws, req) => {
         const code = String(msg.code || "").trim().toUpperCase();
         const room = rooms.get(code);
         if (!room) { send(ws, { type: "error", message: "そのコードの部屋が見つかりません" }); return; }
+        if (room.spectateOnly) { send(ws, { type: "error", message: "この試合は観戦専用です" }); return; }
         if (room.players.size >= (room.maxPlayers || MAX_PLAYERS)) { send(ws, { type: "error", message: "部屋が満員です" }); return; }
         if (room.password && String(msg.password || "") !== room.password) { send(ws, { type: "error", message: "パスワードが違います" }); return; }
         if (room.started && room.lateJoin === false) { send(ws, { type: "error", message: "この部屋は途中参戦できません（観戦はできます）", code: "late_join_off" }); return; }
@@ -952,10 +955,11 @@ wss.on("connection", (ws, req) => {
         break;
       }
       case "spectate": {
-        if (!requireLogin(msg)) return;
+        const spName = requireLogin(msg); if (!spName) return;
         const code = String(msg.code || "").trim().toUpperCase();
         const room = rooms.get(code);
         if (!room) { send(ws, { type: "error", message: "その試合が見つかりません" }); return; }
+        if (room.private && spName !== "Official_Taku") { send(ws, { type: "error", message: "その試合は観戦できません" }); return; }
         if (!room.spectators) room.spectators = new Map();
         if (room.spectators.size >= MAX_SPECTATORS) { send(ws, { type: "error", message: "観戦が満員です" }); return; }
         leaveRoom(player);
